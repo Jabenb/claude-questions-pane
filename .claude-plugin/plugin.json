@@ -1,7 +1,7 @@
 {
   "name": "questions",
-  "version": "0.7.0",
-  "description": "Questions page: Claude posts its clarifying questions on a browser page in the webhub hub, you answer each one in its own field and send them back with every answer under its question",
+  "version": "0.8.0",
+  "description": "Questions and findings page: Claude posts its questions and review findings on a browser page in the webhub hub; you answer, pick solution variants described without code, and send it back",
   "author": { "name": "jabenb" },
   "homepage": "https://github.com/jabenb/claude-questions-pane",
   "repository": "https://github.com/jabenb/claude-questions-pane",

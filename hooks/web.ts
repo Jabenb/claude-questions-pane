@@ -1,5 +1,5 @@
 import type { Batch } from '../types'
-import { WEB_TEXTS } from './i18n'
+import { TEXTS, WEB_TEXTS } from './i18n'
 import type { Language } from './i18n'
 import type { Change, PaneState } from './journal'
 
@@ -7,12 +7,19 @@ import type { Change, PaneState } from './journal'
 export const WEB_MOD = 'questions'
 
 /** What the page draws from. */
-export type WebState = { batches: Batch[] }
+export type WebState = { batches: Batch[]; hidden: string[] }
 
-export const webState = (state: PaneState): WebState => ({ batches: state.batches })
+export const webState = (state: PaneState): WebState => ({ batches: state.batches, hidden: state.hidden })
 
-/** What a press on the page comes to: the changes to apply in order, then whether to send the answers (and of which batch). */
-export type WebOutcome = { changes: Change[]; send: null | { only?: string } }
+/** How many questions wait for the person: open and not hidden, by themselves or with their batch. */
+export const waitingCount = (state: PaneState): number =>
+  state.batches
+    .filter(batch => !state.hidden.includes(batch.id))
+    .flatMap(batch => batch.questions)
+    .filter(question => question.status === 'open' && !state.hidden.includes(question.id)).length
+
+/** What a press on the page comes to: the changes to apply in order, then whether to send the answers (of one batch, or of one tab). */
+export type WebOutcome = { changes: Change[]; send: null | { only?: string; kind?: Batch['kind'] } }
 
 const draftsOf = (value: unknown): Array<[string, string]> =>
   value !== null && typeof value === 'object' ? Object.entries(value as Record<string, unknown>).filter((one): one is [string, string] => typeof one[1] === 'string') : []
@@ -35,12 +42,20 @@ export const outcomeOf = (action: unknown, batches: readonly Batch[]): WebOutcom
   switch (data.type) {
     case 'draft':
       return { changes: drafts(draftsOf({ [String(data.id)]: data.text })), send: null }
-    case 'send':
+    case 'send': {
+      const kind = data.kind === 'questions' || data.kind === 'findings' ? data.kind : undefined
+
       return data.only === undefined || hasBatch(data.only)
-        ? { changes: drafts(draftsOf(data.drafts)), send: data.only === undefined ? {} : { only: data.only } }
+        ? { changes: drafts(draftsOf(data.drafts)), send: { ...(data.only === undefined ? {} : { only: data.only }), ...(kind === undefined ? {} : { kind }) } }
         : { changes: [], send: null }
-    case 'hide':
-      return { changes: hasBatch(data.batchId) ? [{ op: 'hide', batchId: data.batchId }] : [], send: null }
+    }
+    case 'hide': {
+      const id = data.id ?? data.batchId
+
+      return { changes: hasBatch(id) || question(id) !== undefined ? [{ op: 'hide', id: String(id) }] : [], send: null }
+    }
+    case 'unhide':
+      return { changes: hasBatch(data.id) || question(data.id) !== undefined ? [{ op: 'unhide', id: String(data.id) }] : [], send: null }
     case 'clear':
       return { changes: [{ op: 'clear' }], send: null }
     case 'resolve':
@@ -70,6 +85,16 @@ const SCRIPT = `
     up: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"></path></svg>',
     down: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"></path></svg>',
     claude: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 2v12M2.8 5l10.4 6M2.8 11l10.4-6"></path></svg>',
+    show: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 8s2.3-4.5 6-4.5S14 8 14 8s-2.3 4.5-6 4.5S2 8 2 8z"></path><circle cx="8" cy="8" r="2"></circle></svg>',
+    more: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg>',
+    bulb: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12.5h4M6.5 14.5h3M8 1.5a4.5 4.5 0 0 0-2.6 8.2c.4.3.6.8.6 1.3v.5h4V11c0-.5.2-1 .6-1.3A4.5 4.5 0 0 0 8 1.5z"></path></svg>',
+    wrench: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2a3.5 3.5 0 0 0-3.3 4.6L2.3 11.5a1.4 1.4 0 0 0 2 2l4.9-4.9A3.5 3.5 0 0 0 14 5.5l-2 2-2-.5-.5-2 2-2a3.5 3.5 0 0 0-1-.9z"></path></svg>',
+    book: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5C3.5 2.5 6 2.5 8 4c2-1.5 4.5-1.5 6-.5v9c-1.5-1-4-1-6 .5-2-1.5-4.5-1.5-6-.5z"></path><path d="M8 4v9"></path></svg>',
+    shuffle: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5h2.5c3 0 4 7 7 7H14M2 11.5h2.5c1.2 0 2-1 2.7-2.3M9 6.8c.7-1.3 1.5-2.3 2.5-2.3H14M12 2.5l2 2-2 2M12 9.5l2 2-2 2"></path></svg>',
+    x: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>',
+    clock: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.8V8l2.2 1.6"></path></svg>',
+    file: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3.5 3.5v9.5H4z"></path><path d="M9 1.5V5h3.5"></path></svg>',
+    users: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5.5" r="2.5"></circle><path d="M1.5 13.5c.6-2.3 2.4-3.5 4.5-3.5s3.9 1.2 4.5 3.5M11 3.2a2.4 2.4 0 0 1 0 4.6M12.5 10.3c1 .5 1.7 1.6 2 3.2"></path></svg>',
     done: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"></path></svg>',
   }
   const DOTS = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>'
@@ -80,9 +105,18 @@ const SCRIPT = `
   const T = () => TEXTS[hub.lang] || TEXTS[FALLBACK] || TEXTS.en
 
   const local = new Map()
-  const expanded = new Set()
+  const stored = key => { try { return JSON.parse(localStorage.getItem('qp-' + key + '-' + hub.session) || 'null') } catch { return null } }
+  const store = (key, value) => { try { localStorage.setItem('qp-' + key + '-' + hub.session, JSON.stringify(value)) } catch {} }
+  const expanded = new Set(stored('expanded') || [])
+  const folded = new Set(stored('folded') || [])
+  let showHidden = stored('showHidden') === true
+  let tab = stored('tab') === 'findings' ? 'findings' : 'questions'
+  const glowing = new Set()
+  let knownBatches = null
+  const keepFolds = () => { store('expanded', [...expanded]); store('folded', [...folded]) }
   const sending = new Map()
-  let state = { batches: [] }
+  let state = { batches: [], hidden: [] }
+  const shownVersion = new Map()
   let online = { hub: true, session: true }
   let filter = 'all'
   let query = ''
@@ -93,6 +127,8 @@ const SCRIPT = `
   let toastTimer = 0
 
   const all = () => state.batches.flatMap(batch => batch.questions)
+  const kindOf = batch => (batch.kind === 'findings' ? 'findings' : 'questions')
+  const tabBatches = () => state.batches.filter(batch => kindOf(batch) === tab)
   const find = id => all().find(question => question.id === id)
   const batchOf = id => state.batches.find(batch => batch.questions.some(question => question.id === id))
   const draftOf = question => (local.has(question.id) ? local.get(question.id) : question.draft)
@@ -104,28 +140,41 @@ const SCRIPT = `
     questions.forEach(question => { counts[statusOf(question)] += 1 })
     return counts
   }
+  const isHidden = id => (state.hidden || []).indexOf(id) >= 0
+  const isCollapsed = question => folded.has(question.id) || (question.status === 'resolved' && !expanded.has(question.id))
+  const visibleBatches = () => tabBatches().filter(batch => showHidden || !isHidden(batch.id))
+  const hiddenCount = () => (state.hidden || []).filter(id => tabBatches().some(batch => batch.id === id || batch.questions.some(question => question.id === id))).length
+  const toggleFold = id => {
+    const question = find(id)
+    if (question === undefined) return
+    if (isCollapsed(question)) { folded.delete(id); if (question.status === 'resolved') expanded.add(id) }
+    else if (question.status === 'resolved' && !folded.has(id)) expanded.delete(id)
+    else folded.add(id)
+    keepFolds()
+  }
   const FILTER_STATUS = { all: null, todo: 'open', ready: 'answered', waiting: 'waiting', resolved: 'resolved' }
   const GLYPH = { open: '○', answered: '●', waiting: '…', resolved: '✓' }
 
   const shownIn = batch => batch.questions.filter(question => {
     const wanted = FILTER_STATUS[filter]
     if (wanted !== null && statusOf(question) !== wanted) return false
+    if (!showHidden && isHidden(question.id)) return false
     if (query !== '' && question.text.toLowerCase().indexOf(query) < 0 && draftOf(question).toLowerCase().indexOf(query) < 0) return false
     return true
   })
 
   const vt = (prefix, id) => ' style="view-transition-name:' + prefix + '-' + String(id).split('.').join('-') + '"'
 
-  const removable = () => state.batches.filter(batch => batch.questions.every(question => question.status === 'resolved')).length
+  const removable = () => tabBatches().filter(batch => batch.questions.every(question => question.status === 'resolved')).length
 
   const navHtml = () => {
     const t = T()
-    const questions = all()
+    const questions = tabBatches().flatMap(batch => batch.questions)
     const resolvedBatches = removable()
     let html = '<div class="nav-group"><span class="eyebrow">' + esc(t.batches) + '</span>' +
       '<button class="nav-item nav-all" data-key="nav-all" data-act="sel" data-batch="all" aria-current="' + (sel === 'all') + '">' + SVG.list +
       '<span class="grow strong">' + esc(t.allQuestions) + '</span><span class="mono dim">' + questions.length + '</span></button>'
-    for (const batch of state.batches) {
+    for (const batch of visibleBatches()) {
       const counts = countOf(batch.questions)
       const current = sel === batch.id
       const segs = [['resolved', 'var(--ok)'], ['waiting', 'var(--warn-dot)'], ['answered', 'var(--sugg)'], ['open', 'var(--track)']]
@@ -150,14 +199,96 @@ const SCRIPT = `
     return html
   }
 
+  const waitingOf = kind => state.batches.filter(batch => kindOf(batch) === kind && !isHidden(batch.id)).flatMap(batch => batch.questions)
+    .filter(question => question.status === 'open' && !isHidden(question.id)).length
+
+  const tabsHtml = () => {
+    const t = T()
+    return [['questions', t.tabQuestions, waitingOf('questions')], ['findings', t.tabFindings, waitingOf('findings')]].map(([key, label, n]) =>
+      '<button class="tab' + (glowing.has(key) ? ' glow' : '') + '" role="tab" data-key="tab-' + key + '" data-act="tab" data-tab="' + key + '" aria-selected="' + (tab === key) + '">' +
+      esc(label) + '<span class="tab-count mono">' + n + '</span></button>').join('')
+  }
+
+  const setTab = key => { tab = key; glowing.delete(key); store('tab', key); smoothly(draw) }
+
+  const marks = body => esc(body).replace(/\{\{(.+?)\}\}/g, '<mark>$1</mark>')
+
+  const SEV_GLYPH = { high: '▲', medium: '◆', low: '▽' }
+
+  /** The finding explained on its live example, its marks and Claude's report: above the answer, as a question's text is. */
+  const findingHtml = question => {
+    const t = T()
+    const f = question.finding
+    const id = esc(question.id)
+    const at = Math.min(shownVersion.has(question.id) ? shownVersion.get(question.id) : f.versions.length - 1, f.versions.length - 1)
+    let steps = []
+    for (let i = at; i >= 0; i--) { if (f.versions[i].steps.length > 0) { steps = f.versions[i].steps; break } }
+    const vnav = f.versions.length < 2 ? '' : '<span class="vnav"><button class="ghost icon" data-act="fver" data-id="' + id + '" data-index="' + (at - 1) + '"' + (at === 0 ? ' disabled' : '') + '>‹</button><span class="mono small">' + esc(fill(t.versionOf, { i: at + 1, n: f.versions.length })) + '</span><button class="ghost icon" data-act="fver" data-id="' + id + '" data-index="' + (at + 1) + '"' + (at === f.versions.length - 1 ? ' disabled' : '') + '>›</button></span>'
+    const markIcon = { fixed: SVG.check, dismissed: SVG.x, deferred: SVG.clock }
+    const meta = '<div class="f-meta"><span class="sev-badge sev-' + esc(f.severity) + '"><span class="mono">' + SEV_GLYPH[f.severity] + '</span>' + esc({ high: t.sevHigh, medium: t.sevMedium, low: t.sevLow }[f.severity]) + '</span>' +
+      (f.mark !== null ? '<span class="mark-badge mark-' + esc(f.mark) + '">' + markIcon[f.mark] + esc({ fixed: t.fstFixed, dismissed: t.fstDismissed, deferred: t.fstDeferred }[f.mark]) + '</span>' : '') +
+      '<button class="loc" data-act="copyloc" data-path="' + esc(f.where) + '" title="' + esc(t.copyPath) + '">' + SVG.file + '<span>' + esc(f.where) + '</span>' + SVG.copy + '</button></div>'
+    const plain = '<section class="f-sec f-plain"><div class="f-head"><span class="eyebrow">' + esc(t.plainLabel) + '</span>' + vnav + '</div><p>' + marks(f.versions[at].plain) + '</p></section>'
+    const timeline = steps.length === 0 ? '' : '<section class="f-sec"><span class="eyebrow">' + esc(t.exampleLabel) + '</span><ol class="tl">' + steps.map((step, index) =>
+      '<li class="tl-step tone-' + esc(step.tone) + '"><span class="k mono">' + (step.tone === 'bad' ? '!' : step.tone === 'good' ? SVG.check : index + 1) + '</span><div class="tx">' +
+      (step.at !== '' ? '<span class="at mono">' + esc(step.at) + '</span>' : '') + '<span>' + marks(step.text) + '</span>' +
+      (step.tone === 'bad' ? '<span class="tl-tag bad">' + esc(t.breaksHere) + '</span>' : step.tone === 'good' ? '<span class="tl-tag good">' + esc(t.goodAgain) + '</span>' : '') + '</div></li>').join('') + '</ol></section>'
+    const who = f.noticedBy.length === 0 ? '' : '<section class="f-sec"><span class="eyebrow">' + SVG.users + esc(t.noticedLabel) + '</span><div class="who">' + f.noticedBy.map(w =>
+      '<div class="who-row"><span class="who-name">' + esc(w.who || '—') + '</span><span class="who-how">' + esc(w.how) + (w.when !== '' ? '<small>' + esc(w.when) + '</small>' : '') + '</span></div>').join('') + '</div></section>'
+    const part = (label, items, tone) => items.length === 0 ? '' : '<div class="var-list ' + tone + '"><span class="eyebrow">' + esc(label) + '</span><ul>' + items.map(item => '<li>' + esc(item) + '</li>').join('') + '</ul></div>'
+    const r = f.report
+    const report = r ? '<section class="f-report"><div class="f-report-head"><span class="ok-dot">' + SVG.check + '</span><b>' + esc(t.report) + '</b></div>' +
+      (r.files.length > 0 ? '<div class="var-places">' + r.files.map(file => '<code>' + SVG.file + esc(file) + '</code>').join('') + '</div>' : '') +
+      '<div class="var-cols">' + part(t.deviations, r.deviations, 'warn') + part(t.gaps, r.gaps, 'warn') + '</div>' +
+      '<p class="small"><b class="ok">' + esc(t.checked) + ':</b> ' + esc(r.check) + '</p></section>' : ''
+    return '<div class="finding">' + meta + plain + timeline + who + report + '</div>'
+  }
+
+  /** The starting buttons of a finding and Claude's own, in the languages the mod writes them: each with its icon, tone, hint and group. */
+  const OPTION_KIND = {}
+  Object.keys(OPTS).forEach(lang => {
+    const o = OPTS[lang]
+    OPTION_KIND[o.propose] = ['solve', 'bulb', 'hintPropose', 'go']
+    OPTION_KIND[o.fixOwn] = ['solve', 'wrench', 'hintFixOwn', 'go']
+    OPTION_KIND[o.simpler] = ['explain', 'book', 'hintSimpler', 'calm']
+    OPTION_KIND[o.example] = ['explain', 'shuffle', 'hintExample', 'calm']
+    OPTION_KIND[o.dismiss] = ['close', 'x', 'hintDismiss', 'quiet']
+    OPTION_KIND[o.defer] = ['close', 'clock', 'hintDefer', 'quiet']
+    OPTION_KIND[o.accept] = ['next', 'check', 'hintAccept', 'ok']
+    OPTION_KIND[o.redo] = ['next', 'reopen', 'hintRedo', 'warn']
+  })
+
+  const findingOptionsHtml = (question, rest) => {
+    const t = T()
+    const draft = draftOf(question).trim()
+    const groups = { other: [], next: [], solve: [], explain: [], close: [] }
+    rest.forEach(([option, index]) => groups[(OPTION_KIND[option] || ['other'])[0]].push([option, index]))
+    const label = { next: t.lblNext, solve: t.lblSolve, explain: t.lblExplain, close: t.lblClose }
+    const button = ([option, index]) => {
+      const kind = OPTION_KIND[option]
+      const on = draft === option || (option.endsWith(': ') && draft.indexOf(option) === 0)
+      return '<button class="fopt tone-' + (kind ? kind[3] : 'go') + '" data-key="opt-' + index + '" data-act="pick" data-id="' + esc(question.id) + '" data-index="' + index + '" aria-pressed="' + on + '">' +
+        '<span class="fopt-icon">' + (on ? SVG.check : kind ? SVG[kind[1]] : '<span class="mono">' + (index + 1) + '</span>') + '</span>' +
+        '<span class="fopt-text"><b>' + esc(option.replace(/:\\s*$/, '')) + '</b>' + (kind ? '<small>' + esc(t[kind[2]]) + '</small>' : '') + '</span></button>'
+    }
+    return '<div class="fopts">' + ['other', 'next', 'solve', 'explain', 'close'].filter(key => groups[key].length > 0).map(key =>
+      '<div class="fopt-group g-' + key + '">' + (label[key] ? '<span class="eyebrow">' + esc(label[key]) + '</span>' : '') + '<div class="fopt-row">' + groups[key].map(button).join('') + '</div></div>').join('') + '</div>'
+  }
+
   const filtersHtml = () => {
     const t = T()
-    const counts = countOf(all())
-    const defs = [['all', t.fAll, '', '', all().length], ['todo', t.fTodo, '○', 'dim', counts.open], ['ready', t.fReady, '●', 'sugg', counts.answered],
+    const shown = visibleBatches().flatMap(batch => batch.questions).filter(question => showHidden || !isHidden(question.id))
+    const counts = countOf(shown)
+    const defs = [['all', t.fAll, '', '', shown.length], ['todo', t.fTodo, '○', 'dim', counts.open], ['ready', t.fReady, '●', 'sugg', counts.answered],
       ['waiting', t.fWaiting, '…', 'warn', counts.waiting], ['resolved', t.fResolved, '✓', 'ok', counts.resolved]]
     return defs.map(([key, label, glyph, tone, n]) =>
       '<button class="filter" role="tab" data-act="filter" data-key="' + key + '" aria-selected="' + (filter === key) + '">' +
-      (glyph !== '' ? '<span class="mono ' + tone + '">' + glyph + '</span>' : '') + esc(label) + '<span class="mono faint small">' + n + '</span></button>').join('')
+      (glyph !== '' ? '<span class="mono ' + tone + '">' + glyph + '</span>' : '') + esc(label) + '<span class="mono faint small">' + n + '</span></button>').join('') +
+      '<span class="grow"></span>' +
+      (hiddenCount() > 0 || showHidden ? '<button class="ghost sm" data-key="showHidden" data-act="showHidden" aria-pressed="' + showHidden + '">' + (showHidden ? SVG.hide : SVG.show) + esc(showHidden ? t.hiddenN.split('{n}').join(String(hiddenCount())) : t.showHidden + ' · ' + hiddenCount()) + '</button>' : '') +
+      (order.some(id => { const q = find(id); return q !== undefined && !isCollapsed(q) })
+        ? '<button class="ghost sm" data-key="foldAll" data-act="foldAll">' + SVG.up + esc(t.collapseAll) + '</button>'
+        : '<button class="ghost sm" data-key="foldAll" data-act="unfoldAll"' + (order.length > 0 ? '' : ' disabled') + '>' + SVG.down + esc(t.expandAll) + '</button>')
   }
 
   const topHtml = question => {
@@ -171,16 +302,46 @@ const SCRIPT = `
       html += '<button class="ghost sm" data-act="resolve" data-id="' + esc(question.id) + '" title="' + esc(t.resolveHint) + '">' + SVG.check + esc(t.resolve) + '</button>'
     }
     if (question.status === 'resolved') {
-      html += '<button class="ghost sm" data-act="reopen" data-id="' + esc(question.id) + '">' + SVG.reopen + esc(t.reopen) + '</button>' +
-        '<button class="ghost icon" data-act="toggle" data-id="' + esc(question.id) + '" aria-label="' + esc(t.collapse) + '">' + SVG.up + '</button>'
+      html += '<button class="ghost sm" data-act="reopen" data-id="' + esc(question.id) + '">' + SVG.reopen + esc(t.reopen) + '</button>'
     }
+    html += isHidden(question.id)
+      ? '<button class="ghost sm" data-act="unhide" data-id="' + esc(question.id) + '">' + SVG.show + esc(t.unhide) + '</button>'
+      : '<button class="ghost icon" data-act="hide" data-id="' + esc(question.id) + '" aria-label="' + esc(t.hideCard) + '" title="' + esc(t.hideCard) + '">' + SVG.hide + '</button>'
+    html += '<button class="ghost icon" data-act="toggle" data-id="' + esc(question.id) + '" aria-label="' + esc(t.collapse) + '" title="' + esc(t.collapse) + '">' + SVG.up + '</button>'
     return html
   }
 
-  const optionsHtml = question => {
-    if (question.status !== 'open' || question.options.length === 0) return ''
+  const listOf = (label, items, tone) => items.length === 0 ? '' :
+    '<div class="var-list ' + tone + '"><span class="eyebrow">' + esc(label) + '</span><ul>' + items.map(item => '<li>' + esc(item) + '</li>').join('') + '</ul></div>'
+
+  const variantsHtml = question => {
+    const t = T()
     const draft = draftOf(question).trim()
-    return '<div class="options" role="group" aria-label="' + esc(T().variants) + '">' + question.options.map((option, index) => {
+    const isOpen = question.status === 'open'
+    const cards = question.variants.map((variant, index) => {
+      const on = isOpen && draft === variant.title
+      return '<div class="var' + (on ? ' on' : '') + (variant.isRecommended ? ' rec' : '') + '" data-key="var-' + index + '">' +
+        '<button class="var-head" data-act="pickv" data-id="' + esc(question.id) + '" data-index="' + index + '" aria-pressed="' + on + '"' + (isOpen ? '' : ' disabled') + '>' +
+        '<span class="opt-key mono">' + (on ? SVG.check : index + 1) + '</span><span class="var-title">' + esc(variant.title) + '</span>' +
+        (variant.isRecommended ? '<span class="tag rec-tag">' + esc(t.recommended) + '</span>' : '') +
+        (variant.size !== '' ? '<span class="tag mono" title="' + esc(t.size) + '">' + esc(variant.size) + '</span>' : '') + '</button>' +
+        (variant.flow !== '' ? '<p class="var-flow">' + esc(variant.flow) + '</p>' : '') +
+        '<div class="var-cols">' + listOf(t.pros, variant.pros, 'ok') + listOf(t.cons, variant.cons, 'warn') + '</div>' +
+        (variant.places.length > 0 ? '<div class="var-places"><span class="eyebrow">' + esc(t.places) + '</span>' + variant.places.map(place => '<code>' + esc(place) + '</code>').join('') + '</div>' : '') +
+        (isOpen ? '<div class="var-foot"><button class="ghost sm" data-act="detail" data-id="' + esc(question.id) + '" data-index="' + index + '">' + esc(t.detail) + '</button></div>' : '') + '</div>'
+    }).join('')
+    const more = isOpen ? '<div class="more"><button class="ghost sm more-btn" data-act="more" data-id="' + esc(question.id) + '">' + SVG.more + esc(t.more) + '</button></div>' : ''
+    return '<div class="variants" role="group" aria-label="' + esc(t.variants) + '">' + cards + '</div>' + more
+  }
+
+  const optionsHtml = question => {
+    const titles = (question.variants || []).map(variant => variant.title)
+    const cards = titles.length > 0 ? variantsHtml(question) : ''
+    const rest = question.options.map((option, index) => [option, index]).filter(([option]) => titles.indexOf(option) < 0)
+    if (question.status !== 'open' || rest.length === 0) return cards
+    if (question.finding) return cards + findingOptionsHtml(question, rest)
+    const draft = draftOf(question).trim()
+    return cards + '<div class="options" role="group" aria-label="' + esc(T().variants) + '">' + rest.map(([option, index]) => {
       const on = draft === option
       return '<button class="opt" data-key="opt-' + index + '" data-act="pick" data-id="' + esc(question.id) + '" data-index="' + index + '" aria-pressed="' + on + '">' +
         '<span class="opt-key mono">' + (on ? SVG.check : index + 1) + '</span><span class="opt-label">' + esc(option) + '</span></button>'
@@ -196,16 +357,19 @@ const SCRIPT = `
 
   const cardClass = question => {
     const status = statusOf(question)
-    return 'card fadein st-' + status + (isAsked(question) && status === 'open' ? ' asked' : '') + (focusId === question.id ? ' focused' : '')
+    return 'card fadein st-' + status + (isAsked(question) && status === 'open' ? ' asked' : '') + (focusId === question.id ? ' focused' : '') + (isHidden(question.id) ? ' is-hidden' : '') +
+      (question.finding ? ' is-finding sev-' + question.finding.severity + (question.finding.mark ? ' marked-' + question.finding.mark : '') : '')
   }
 
   const cardHtml = question => {
     const t = T()
     const id = esc(question.id)
-    if (question.status === 'resolved' && !expanded.has(question.id)) {
+    if (isCollapsed(question)) {
       const yours = question.thread.filter(entry => entry.from === 'user').pop()
-      return '<button class="row fadein' + (focusId === question.id ? ' focused' : '') + '" id="card-' + id + '"' + vt('q', question.id) + ' data-act="toggle" data-id="' + id + '" aria-label="' + esc(t.expand + ' ' + question.id) + '">' +
-        '<span class="row-check">' + SVG.check + '</span><span class="mono faint small">' + id + '</span>' +
+      const status = statusOf(question)
+      return '<button class="row fadein' + (focusId === question.id ? ' focused' : '') + (isHidden(question.id) ? ' is-hidden' : '') + '" id="card-' + id + '"' + vt('q', question.id) + ' data-act="toggle" data-id="' + id + '" aria-label="' + esc(t.expand + ' ' + question.id) + '">' +
+        '<span class="row-check st-' + status + '">' + (status === 'resolved' ? SVG.check : status === 'waiting' ? '…' : GLYPH[status]) + '</span>' +
+        (question.finding ? '<span class="sev-glyph sev-' + esc(question.finding.severity) + ' mono">' + SEV_GLYPH[question.finding.severity] + '</span>' : '') + '<span class="mono faint small">' + id + '</span>' +
         '<span class="row-text ellipsis">' + esc(question.text) + '</span>' +
         (yours ? '<span class="row-answer ellipsis">' + esc(yours.text) + '</span>' : '') + SVG.down + '</button>'
     }
@@ -218,6 +382,7 @@ const SCRIPT = `
     return '<article class="' + cardClass(question) + '" id="card-' + id + '"' + vt('q', question.id) + ' data-id="' + id + '" tabindex="0" aria-label="' + esc(question.id) + '">' +
       '<div class="card-top" id="top-' + id + '">' + topHtml(question) + '</div>' +
       '<p class="q-text">' + esc(question.text) + '</p>' +
+      (question.finding ? findingHtml(question) : '') +
       (thread !== '' ? '<ol class="thread">' + thread + '</ol>' : '') +
       '<div id="opts-' + id + '">' + optionsHtml(question) + '</div>' +
       (question.status === 'open'
@@ -230,7 +395,7 @@ const SCRIPT = `
   const listHtml = () => {
     const t = T()
     order = []
-    const sections = state.batches.filter(batch => sel === 'all' || sel === batch.id).map(batch => {
+    const sections = visibleBatches().filter(batch => sel === 'all' || sel === batch.id).map(batch => {
       const shown = shownIn(batch)
       if (shown.length === 0) return ''
       shown.forEach(question => order.push(question.id))
@@ -240,18 +405,22 @@ const SCRIPT = `
         '<h2>' + esc(batch.title) + '</h2><span class="meta"><span class="mono">#' + id + '</span> · ' + esc(fill(t.batchMeta, { total: batch.questions.length, resolved: counts.resolved })) + '</span></div>' +
         '<div class="batch-actions">' +
         '<button class="ghost" data-act="copy" data-batch="' + id + '">' + (copied === batch.id ? '<span class="ok">' + SVG.check + esc(t.copied) + '</span>' : SVG.copy + esc(t.copy)) + '</button>' +
-        '<button class="ghost" data-act="hide" data-batch="' + id + '">' + SVG.hide + esc(t.hide) + '</button>' +
+        (isHidden(batch.id)
+          ? '<button class="ghost" data-act="unhide" data-id="' + id + '">' + SVG.show + esc(t.unhide) + '</button>'
+          : '<button class="ghost" data-act="hide" data-id="' + id + '">' + SVG.hide + esc(t.hide) + '</button>') +
         '<button class="btn-primary" data-act="send" data-batch="' + id + '"' + (counts.answered > 0 ? '' : ' disabled') + '>' + SVG.arrow + esc(t.send) + (counts.answered > 0 ? ' ' + counts.answered : '') + '</button>' +
         '</div></div><div class="cards">' + shown.map(cardHtml).join('') + '</div></section>'
     }).join('')
     if (sections !== '') return sections
-    const nothing = all().length === 0
-    return '<div class="empty fadein" data-key="empty"><div class="empty-icon">' + SVG.done + '</div><h2>' + esc(nothing ? t.emptyTitle : t.noMatchTitle) + '</h2><p>' + esc(nothing ? t.emptyHint : t.noMatchHint) + '</p></div>'
+    const nothing = tabBatches().length === 0
+    const title = tab === 'findings' ? t.findingsEmptyTitle : t.emptyTitle
+    const hint = tab === 'findings' ? t.findingsEmptyHint : t.emptyHint
+    return '<div class="empty fadein" data-key="empty-' + tab + '"><div class="empty-icon">' + SVG.done + '</div><h2>' + esc(nothing ? title : t.noMatchTitle) + '</h2><p>' + esc(nothing ? hint : t.noMatchHint) + '</p></div>'
   }
 
   const outboxHtml = () => {
     const t = T()
-    const groups = state.batches.map(batch => ({ batch, items: batch.questions.filter(question => statusOf(question) === 'answered') })).filter(group => group.items.length > 0)
+    const groups = tabBatches().map(batch => ({ batch, items: batch.questions.filter(question => statusOf(question) === 'answered') })).filter(group => group.items.length > 0)
     const ready = groups.reduce((sum, group) => sum + group.items.length, 0)
     let html = '<div class="out-head"><h3 class="eyebrow">' + esc(t.outbox) + '</h3><span class="count mono">' + ready + '</span></div>'
     if (groups.length === 0) return html + '<p class="out-empty">' + esc(t.outboxEmpty) + '</p>'
@@ -279,6 +448,7 @@ const SCRIPT = `
     el('search').placeholder = t.search
     el('search').setAttribute('aria-label', t.search)
     el('filters').setAttribute('aria-label', t.filter)
+    el('tabs').setAttribute('aria-label', t.tabs)
     el('nav').setAttribute('aria-label', t.batches)
     el('outbox').setAttribute('aria-label', t.outbox)
   }
@@ -332,6 +502,7 @@ const SCRIPT = `
 
   const side = () => {
     patch(el('nav'), navHtml())
+    patch(el('tabs'), tabsHtml())
     patch(el('filters'), filtersHtml())
     patch(el('outbox'), outboxHtml())
     patch(el('conn'), connHtml())
@@ -343,8 +514,9 @@ const SCRIPT = `
     const kept = active !== null && active.id !== '' && active.id !== 'search'
       ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null
     statics()
+    const list = listHtml()
     side()
-    patch(el('list'), listHtml())
+    patch(el('list'), list)
     if (kept !== null) {
       const again = el(kept.id)
       if (again !== null) {
@@ -378,9 +550,9 @@ const SCRIPT = `
   }
 
   const send = async only => {
-    const ready = all().filter(question => statusOf(question) === 'answered' && (only === undefined || batchOf(question.id).id === only))
+    const ready = tabBatches().flatMap(batch => batch.questions).filter(question => statusOf(question) === 'answered' && (only === undefined || batchOf(question.id).id === only))
     if (ready.length === 0) { toast(T().nothingToSend); return }
-    const sent = await act({ type: 'send', only, drafts: Object.fromEntries(local) })
+    const sent = await act({ type: 'send', only, kind: tab, drafts: Object.fromEntries(local) })
     if (sent === null) return
     sending.set(sent.id, ready.length)
     if (!sent.online) toast(T().queued)
@@ -404,11 +576,30 @@ const SCRIPT = `
     }
   }
 
+  /** Puts an answer in the card's field as the person's own words: isOpenEnded leaves the cursor after it, to add a reason. */
+  const answerWith = (id, text, isOpenEnded) => {
+    const question = find(id)
+    if (question === undefined || question.status !== 'open') return
+    local.set(id, text)
+    const field = el('ans-' + id)
+    if (field !== null) { field.value = text; if (isOpenEnded) { field.focus(); field.setSelectionRange(text.length, text.length) } }
+    setFocus(id)
+    refresh(id)
+    void act({ type: 'draft', id, text })
+  }
+
+  const pickText = (id, option) => {
+    const question = find(id)
+    if (question === undefined || question.status !== 'open') return
+    answerWith(id, draftOf(question).trim() === option ? '' : option, false)
+  }
+
   const pick = (id, index) => {
     const question = find(id)
     if (question === undefined || question.status !== 'open') return
     const option = question.options[index]
     if (option === undefined) return
+    if (option.endsWith(': ')) { answerWith(id, draftOf(question).indexOf(option) === 0 ? '' : option, true); return }
     const text = draftOf(question).trim() === option ? '' : option
     local.set(id, text)
     setFocus(id)
@@ -440,18 +631,27 @@ const SCRIPT = `
     const button = event.target.closest('[data-act]')
     if (button === null || button.disabled) return
     const { act: name, id, batch, index, key } = button.dataset
-    if (name === 'sel') { sel = batch; smoothly(draw) }
+    if (name === 'tab') setTab(button.dataset.tab)
+    if (name === 'fver') { shownVersion.set(id, Number(index)); draw() }
+    if (name === 'copyloc') { try { void navigator.clipboard.writeText(button.dataset.path) } catch {} toast(T().pathCopied) }
     if (name === 'filter') { filter = key; smoothly(draw) }
     if (name === 'send') void send(batch)
     if (name === 'sendAll') void send(undefined)
     if (name === 'copy') copyBatch(batch)
-    if (name === 'hide') { if (sel === batch) sel = 'all'; void act({ type: 'hide', batchId: batch }).then(sent => { if (sent !== null) toast(T().hidden) }) }
+    if (name === 'hide') { if (sel === id) sel = 'all'; void act({ type: 'hide', id }).then(sent => { if (sent !== null) toast(T().hidden) }) }
+    if (name === 'unhide') void act({ type: 'unhide', id }).then(sent => { if (sent !== null) toast(T().unhidden) })
+    if (name === 'showHidden') { showHidden = !showHidden; store('showHidden', showHidden); smoothly(draw) }
+    if (name === 'foldAll') { order.forEach(one => { const q = find(one); if (q === undefined) return; if (q.status === 'resolved') { expanded.delete(one); folded.delete(one) } else folded.add(one) }); keepFolds(); smoothly(draw) }
+    if (name === 'unfoldAll') { order.forEach(one => { folded.delete(one); const q = find(one); if (q !== undefined && q.status === 'resolved') expanded.add(one) }); keepFolds(); smoothly(draw) }
+    if (name === 'more') answerWith(id, T().more + ': ', true)
+    if (name === 'detail') { const q = find(id); if (q !== undefined && q.variants[Number(index)] !== undefined) answerWith(id, fill(T().detailDraft, { title: q.variants[Number(index)].title }), false) }
+    if (name === 'pickv') { const q = find(id); if (q !== undefined && q.variants[Number(index)] !== undefined) pickText(id, q.variants[Number(index)].title) }
     if (name === 'clear') { const n = removable(); sel = 'all'; void act({ type: 'clear' }).then(sent => { if (sent !== null) toast(fill(T().cleared, { n })) }) }
     if (name === 'pick') pick(id, Number(index))
     if (name === 'resolve') void act({ type: 'resolve', id })
-    if (name === 'reopen') { expanded.add(id); void act({ type: 'reopen', id }) }
+    if (name === 'reopen') { expanded.add(id); keepFolds(); void act({ type: 'reopen', id }) }
     if (name === 'toggle') {
-      if (expanded.has(id)) expanded.delete(id); else expanded.add(id)
+      toggleFold(id)
       focusId = id
       smoothly(() => { draw(); focusCard(id, false) })
     }
@@ -502,12 +702,21 @@ const SCRIPT = `
     if (event.key === 'Enter') { event.preventDefault(); focusCard(question.id, true) }
   })
 
-  const shapeOf = batches => JSON.stringify(batches.map(batch => [batch.id, batch.questions.map(question => [question.id, question.status, question.thread.length, question.options.length])]))
+  const shapeOf = (batches, hidden) => JSON.stringify([hidden, batches.map(batch => [batch.id, batch.questions.map(question => [question.id, question.status, question.thread.length, question.options.length, question.variants.length, question.finding ? [question.finding.versions.length, question.finding.mark] : 0])])])
   let shape = ''
 
   hub.onState(next => {
-    state = next && Array.isArray(next.batches) ? next : { batches: [] }
-    const nextShape = shapeOf(state.batches)
+    state = next && Array.isArray(next.batches) ? { batches: next.batches, hidden: Array.isArray(next.hidden) ? next.hidden : [] } : { batches: [], hidden: [] }
+    state.batches.forEach(batch => batch.questions.forEach(question => { if (!Array.isArray(question.variants)) question.variants = []; if (question.finding === undefined) question.finding = null }))
+    const ids = state.batches.map(batch => batch.id)
+    const fresh = knownBatches === null ? [] : state.batches.filter(batch => knownBatches.indexOf(batch.id) < 0)
+    knownBatches = ids
+    if (fresh.length > 0) {
+      const wanted = kindOf(fresh[fresh.length - 1])
+      const typing = document.activeElement !== null && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT') && document.activeElement.id !== 'search'
+      if (wanted !== tab) { if (typing) glowing.add(wanted); else { tab = wanted; store('tab', tab) } }
+    }
+    const nextShape = shapeOf(state.batches, state.hidden)
     const isReshaped = nextShape !== shape
     shape = nextShape
     const open = new Map(all().filter(question => question.status === 'open').map(question => [question.id, question]))
@@ -540,6 +749,7 @@ const STYLE = `
     --sugg: #4351C7; --sugg-soft: rgba(67,81,199,.07); --sugg-line: rgba(67,81,199,.42);
     --warn: #8F5B00; --warn-soft: rgba(214,152,20,.09); --warn-dot: #D69814; --warn-line: rgba(214,152,20,.55);
     --ok: #2A7A3D; --ok-soft: rgba(42,122,61,.07); --ok-line: rgba(42,122,61,.32);
+    --hi: #C2412D; --hi-soft: rgba(194,65,45,.08); --hi-line: rgba(194,65,45,.38);
     --ring: rgba(67,81,199,.28); --track: #E7E4DD; --on-accent: #FFFFFF;
     --shadow: 0 1px 2px rgba(30,25,10,.04), 0 6px 20px rgba(30,25,10,.05);
     --toast: #1E1D1A; --toast-fg: #F4F3EF;
@@ -553,6 +763,7 @@ const STYLE = `
       --sugg: #AEB6FA; --sugg-soft: rgba(174,182,250,.09); --sugg-line: rgba(174,182,250,.5);
       --warn: #F2B735; --warn-soft: rgba(242,183,53,.07); --warn-dot: #F2B735; --warn-line: rgba(242,183,53,.42);
       --ok: #66C47A; --ok-soft: rgba(102,196,122,.07); --ok-line: rgba(102,196,122,.32);
+      --hi: #F0806A; --hi-soft: rgba(240,128,106,.10); --hi-line: rgba(240,128,106,.42);
       --ring: rgba(174,182,250,.35); --track: #2B2B29; --on-accent: #17120F;
       --shadow: 0 1px 2px rgba(0,0,0,.35); --toast: #EDECE8; --toast-fg: #141413;
     }
@@ -565,6 +776,7 @@ const STYLE = `
     --sugg: #AEB6FA; --sugg-soft: rgba(174,182,250,.09); --sugg-line: rgba(174,182,250,.5);
     --warn: #F2B735; --warn-soft: rgba(242,183,53,.07); --warn-dot: #F2B735; --warn-line: rgba(242,183,53,.42);
     --ok: #66C47A; --ok-soft: rgba(102,196,122,.07); --ok-line: rgba(102,196,122,.32);
+    --hi: #F0806A; --hi-soft: rgba(240,128,106,.10); --hi-line: rgba(240,128,106,.42);
     --ring: rgba(174,182,250,.35); --track: #2B2B29; --on-accent: #17120F;
     --shadow: 0 1px 2px rgba(0,0,0,.35); --toast: #EDECE8; --toast-fg: #141413;
   }
@@ -658,6 +870,13 @@ const STYLE = `
   .kbds { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   kbd { font-family: var(--mono); font-size: 11px; min-width: 20px; height: 20px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border2); border-bottom-width: 2px; border-radius: 5px; color: var(--muted); background: var(--surface); }
 
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
+  .tab { border: 0; background: transparent; padding: 8px 14px 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; font-size: 14px; font-weight: 600; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected='true'] { color: var(--text); border-bottom-color: var(--claude); }
+  .tab-count { font-size: 11.5px; border-radius: 999px; padding: 0 7px; background: var(--surface2); color: var(--muted); }
+  .tab.glow .tab-count { background: var(--claude); color: var(--on-accent); animation: qpDot 1.2s 3 ease-in-out; }
+  .filters:empty { display: none; }
   .filters { display: flex; flex-wrap: wrap; gap: 6px; }
   .filter { height: 32px; border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 999px; padding: 0 12px; font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 7px; transition: background .15s, color .15s, border-color .15s; }
   .filter:hover { color: var(--text); }
@@ -718,6 +937,93 @@ const STYLE = `
   .opt[aria-pressed='true'] .opt-key { background: var(--sugg); color: var(--surface); }
   .opt[aria-pressed='true'] .opt-label { color: var(--sugg); }
 
+  .variants { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .var { border: 1.5px solid var(--border); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s, background .15s; }
+  .var.rec { border-color: var(--claude-line); }
+  .var.on { border-color: var(--sugg); background: var(--sugg-soft); }
+  .var-head { border: 0; background: transparent; padding: 0; display: flex; align-items: flex-start; gap: 10px; text-align: left; width: 100%; }
+  .var-head:disabled { cursor: default; }
+  .var.on .opt-key { background: var(--sugg); color: var(--surface); }
+  .var-title { flex: 1 1 auto; font-size: 14.5px; font-weight: 650; padding-top: 1px; overflow-wrap: anywhere; }
+  .var.on .var-title { color: var(--sugg); }
+  .tag { flex: none; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 2px 7px; background: var(--surface2); color: var(--muted); }
+  .rec-tag { background: var(--claude-soft); color: var(--claude); }
+  .var-flow { font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; color: var(--text); }
+  .var-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  .var-cols:empty { display: none; }
+  .var-list ul { margin: 4px 0 0; padding-left: 16px; font-size: 13px; color: var(--muted); }
+  .var-list.ok .eyebrow { color: var(--ok); } .var-list.warn .eyebrow { color: var(--warn); }
+  .var-places { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .var-places code { font-family: var(--mono); font-size: 11.5px; background: var(--surface2); border-radius: 5px; padding: 1px 6px; }
+  .var-foot { display: flex; justify-content: flex-end; margin-top: auto; }
+  .more { display: flex; gap: 8px; align-items: center; }
+  .more-btn { flex: none; color: var(--text); border: 1px dashed var(--border2); }
+  .is-hidden { opacity: .55; border-style: dashed; }
+  .pill.sev-high { color: #fff; background: #C2412D; } .pill.sev-medium { color: var(--warn); background: var(--warn-soft); } .pill.sev-low { color: var(--muted); }
+  .explain { display: flex; flex-direction: column; gap: 8px; }
+  .explain-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .vnav { display: inline-flex; align-items: center; gap: 4px; }
+  .plain { font-size: 14.5px; line-height: 1.55; }
+  .steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+  .steps .tone-bad { color: var(--claude); font-weight: 600; } .steps .tone-good { color: var(--ok); }
+  mark { background: var(--sugg-soft); color: var(--sugg); border-radius: 4px; padding: 0 3px; font-family: var(--mono); font-size: .95em; }
+  .noticed { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+  .report { border: 1px solid var(--ok-line); background: var(--ok-soft); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .card.is-finding { position: relative; overflow: hidden; padding-left: 24px; }
+  .card.is-finding::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--faint); }
+  .card.is-finding.sev-high::before { background: var(--hi); } .card.is-finding.sev-medium::before { background: var(--warn-dot); }
+  .card.is-finding.marked-fixed::before { background: var(--ok); } .card.is-finding.marked-dismissed::before, .card.is-finding.marked-deferred::before { background: var(--border2); }
+  .card.is-finding .q-text { font-size: 18px; }
+  .finding { display: flex; flex-direction: column; gap: 14px; }
+  .f-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -4px; }
+  .sev-badge, .mark-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; border-radius: 999px; padding: 0 10px; font-size: 12px; font-weight: 650; }
+  .sev-badge.sev-high { color: var(--hi); background: var(--hi-soft); } .sev-badge.sev-medium { color: var(--warn); background: var(--warn-soft); } .sev-badge.sev-low { color: var(--muted); background: var(--surface2); }
+  .mark-badge.mark-fixed { color: var(--ok); background: var(--ok-soft); } .mark-badge.mark-dismissed, .mark-badge.mark-deferred { color: var(--muted); background: var(--surface2); }
+  .loc { display: inline-flex; align-items: center; gap: 6px; height: 24px; border: 1px solid var(--border); background: transparent; border-radius: 7px; padding: 0 8px; font-family: var(--mono); font-size: 12px; color: var(--muted); max-width: 100%; }
+  .loc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .loc:hover { color: var(--text); border-color: var(--border2); } .loc svg:last-child { opacity: .5; }
+  .f-sec { display: flex; flex-direction: column; gap: 8px; }
+  .f-sec > .eyebrow { display: inline-flex; align-items: center; gap: 6px; }
+  .f-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .f-plain { background: var(--surface2); border-radius: 12px; padding: 12px 14px; }
+  .f-plain p { font-size: 15.5px; line-height: 1.55; text-wrap: pretty; }
+  .vnav { display: inline-flex; align-items: center; gap: 4px; }
+  .tl { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; position: relative; }
+  .tl::before { content: ''; position: absolute; left: 21px; top: 14px; bottom: 14px; width: 2px; background: var(--border); border-radius: 1px; }
+  .tl-step { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 8px 12px 8px 10px; border-radius: 12px; border: 1px solid transparent; }
+  .tl-step .k { position: relative; z-index: 1; width: 24px; height: 24px; border-radius: 8px; flex: none; display: grid; place-items: center; font-size: 11.5px; font-weight: 650; background: var(--surface); border: 1px solid var(--border2); color: var(--muted); }
+  .tl-step .tx { flex: 1; min-width: 0; font-size: 14px; line-height: 1.5; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding-top: 2px; }
+  .tl-step .at { font-size: 11.5px; color: var(--faint); background: var(--surface2); border-radius: 5px; padding: 0 6px; }
+  .tl-step.tone-bad { background: var(--hi-soft); border-color: var(--hi-line); }
+  .tl-step.tone-bad .k { background: var(--hi); border-color: var(--hi); color: #fff; }
+  .tl-step.tone-good { background: var(--ok-soft); border-color: var(--ok-line); }
+  .tl-step.tone-good .k { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .tl-tag { font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; border-radius: 5px; padding: 1px 6px; }
+  .tl-tag.bad { color: var(--hi); background: var(--surface); } .tl-tag.good { color: var(--ok); background: var(--surface); }
+  .who { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .who-row { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 14px; padding: 9px 14px; font-size: 13.5px; }
+  .who-row + .who-row { border-top: 1px solid var(--border); }
+  .who-name { font-weight: 650; } .who-how small { display: block; color: var(--muted); font-size: 12px; }
+  .f-report { border: 1px solid var(--ok-line); background: var(--ok-soft); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .f-report-head { display: flex; align-items: center; gap: 8px; }
+  .ok-dot { width: 22px; height: 22px; border-radius: 50%; background: var(--ok); color: #fff; display: grid; place-items: center; }
+  .var-places code { display: inline-flex; align-items: center; gap: 5px; }
+  .fopts { display: flex; flex-direction: column; gap: 12px; }
+  .fopt-group { display: flex; flex-direction: column; gap: 6px; }
+  .fopt-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+  .fopt { text-align: left; border: 1.5px solid var(--border); background: transparent; border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; gap: 10px; transition: background .15s, border-color .15s, transform .1s; }
+  .fopt:hover { border-color: var(--border2); background: var(--surface2); } .fopt:active { transform: translateY(1px); }
+  .fopt-icon { width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center; background: var(--surface2); color: var(--muted); }
+  .fopt-text { display: flex; flex-direction: column; min-width: 0; } .fopt-text b { font-size: 14px; font-weight: 650; } .fopt-text small { font-size: 12px; color: var(--muted); }
+  .fopt.tone-go .fopt-icon { background: var(--claude-soft); color: var(--claude); }
+  .fopt.tone-calm .fopt-icon { background: var(--sugg-soft); color: var(--sugg); }
+  .fopt.tone-ok .fopt-icon { background: var(--ok-soft); color: var(--ok); }
+  .fopt.tone-warn .fopt-icon { background: var(--warn-soft); color: var(--warn); }
+  .fopt.tone-quiet { border-style: dashed; } .fopt.tone-quiet .fopt-text b { color: var(--muted); }
+  .fopt[aria-pressed='true'] { border-color: var(--sugg); background: var(--sugg-soft); border-style: solid; }
+  .fopt[aria-pressed='true'] .fopt-icon { background: var(--sugg); color: var(--surface); }
+  .fopt[aria-pressed='true'] .fopt-text b { color: var(--sugg); }
+  .sev-glyph { font-size: 11px; color: var(--faint); } .sev-glyph.sev-high { color: var(--hi); } .sev-glyph.sev-medium { color: var(--warn-dot); }
+  .row-check.st-open, .row-check.st-answered, .row-check.st-waiting { background: var(--surface2); color: var(--muted); font-family: var(--mono); font-size: 12px; }
   .answer { display: flex; flex-direction: column; gap: 6px; }
   textarea.field { min-height: 60px; resize: vertical; border-radius: 12px; padding: 10px 14px; font-size: 14px; line-height: 1.5; }
   .answer-foot { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; min-height: 20px; align-items: center; }
@@ -764,6 +1070,14 @@ const FONTS =
 /** The whole page as the hub serves it: all the hub's languages baked in, `language` (the mod's option) for a hub language it does not know. */
 export const webPage = (language: Language): string => {
   const baked = JSON.stringify(WEB_TEXTS).replace(/</g, '\\u003c')
+  const options = JSON.stringify(
+    Object.fromEntries(
+      Object.entries(TEXTS).map(([lang, said]) => [
+        lang,
+        { propose: said.optPropose, fixOwn: said.optFixOwn, simpler: said.optSimpler, example: said.optExample, dismiss: said.optDismiss, defer: said.optDefer, accept: said.optAccept, redo: said.optRedo },
+      ]),
+    ),
+  ).replace(/</g, '\\u003c')
 
   return [
     `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -771,8 +1085,8 @@ export const webPage = (language: Language): string => {
     `<header class="top" style="view-transition-name: top"><div class="top-in"><div class="brand"><div class="logo">${ICON.logo}</div><div class="brand-text"><h1 id="title"></h1><span class="sub" id="subtitle"></span></div></div>`,
     `<div class="search">${ICON.search}<input class="field" id="search" type="search" autocomplete="off"></div><span class="conn" id="conn" role="status"></span></div></header>`,
     '<div class="layout"><nav class="side nav-col" id="nav"></nav>',
-    '<main class="main-col"><div class="filters" id="filters" role="tablist"></div><div class="list" id="list"></div></main>',
+    '<main class="main-col"><div class="tabs" id="tabs" role="tablist"></div><div class="filters" id="filters" role="tablist"></div><div class="list" id="list"></div></main>',
     '<aside class="side out-col" id="outbox"></aside></div><div id="toast"></div>',
-    `<script src="/hub.js"></script><script>const TEXTS = ${baked}\nconst FALLBACK = ${JSON.stringify(language)}\n${SCRIPT}</script></body></html>`,
+    `<script src="/hub.js"></script><script>const TEXTS = ${baked}\nconst FALLBACK = ${JSON.stringify(language)}\nconst OPTS = ${options}\n${SCRIPT}</script></body></html>`,
   ].join('\n')
 }

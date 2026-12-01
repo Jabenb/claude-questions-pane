@@ -4,8 +4,10 @@ import { applyReplies, composeAnswers, markSent, parseAsk, rebuild, setDraft } f
 import type { TranscriptMessage } from '../hooks/batch'
 import { languageOf } from '../hooks/i18n'
 import { cutForFork, lastMarker, parseJournal, replay, serialize } from '../hooks/journal'
-import type { Change, Entry } from '../hooks/journal'
+import type { Change, Entry, PaneState } from '../hooks/journal'
+import type { Question } from '../types'
 import { outcomeOf, webPage } from '../hooks/web'
+import { parseReport } from '../hooks/findings'
 
 const RU = { options: { language: 'ru' } }
 
@@ -190,7 +192,7 @@ const started = (on: Parameters<Parameters<typeof test>[1]>[1]): void => {
   on('tool.register', () => ({ value: undefined }))
 }
 
-const DIR = '/home/u/.claude/mods-data/questions'
+const DIR = '/home/u/.claude/mods-data/questions-v2'
 const OWN = 'aaaaaaaa-1111-2222-3333-444444444444'
 const DAY = 24 * 60 * 60 * 1000
 
@@ -299,7 +301,7 @@ test('a refused ask is skipped and an ask without ids in its result takes the ne
 
   expect(told.batches.map(batch => batch.questions.map(question => question.id))).toEqual([['1.1', '1.2']])
   expect(told.lastBatchNo).toBe(1)
-  expect(rebuild([])).toEqual({ batches: [], lastBatchNo: 0 })
+  expect(rebuild([])).toEqual({ batches: [], lastBatchNo: 0, lastFindingNo: 0 })
 })
 
 test('a session started with nothing restores the questions from the transcript and numbers on from there', RU, async ($, on) => {
@@ -449,12 +451,15 @@ test('a journal replays to the state it wrote, a broken line skipped', async () 
     { op: 'reply', replies: [{ id: '1.1', text: 'Какая CRM?', isResolved: false, options: ['HubSpot'] }] },
     { op: 'draft', id: '1.2', text: 'черн' },
     { op: 'fold', batchId: '1' },
-    { op: 'hide', batchId: '2' },
+    { op: 'hide', id: '2' },
+    { op: 'hide', id: '1.2' },
+    { op: 'unhide', id: '1.2' },
   ])
   const state = replay(parseJournal(`${text}{"op":"draft","seq":`))
 
   expect(state.lastBatchNo).toBe(2)
-  expect(state.batches.map(one => one.id)).toEqual(['1'])
+  expect(state.batches.map(one => one.id)).toEqual(['1', '2'])
+  expect(state.hidden).toEqual(['2'])
   expect(state.collapsed).toEqual(['1'])
   expect(state.batches[0]?.questions.map(question => [question.status, question.draft, question.options])).toEqual([
     ['open', '', ['HubSpot']],
@@ -469,7 +474,7 @@ test('a fork takes the parent up to its marker and the quiet changes before the 
       { op: 'draft', id: '1.1', text: 'В нашей БД', ts: 20 },
       { op: 'sent', ts: 30 },
       { op: 'reply', replies: [{ id: '1.1', text: 'Принял', isResolved: true, options: [] }], ts: 40 },
-      { op: 'hide', batchId: '1', ts: 50 },
+      { op: 'hide', id: '1', ts: 50 },
     ]),
   )
   const seqs = (cut: Entry[] | null): number[] | null => cut?.map(entry => entry.seq) ?? null
@@ -524,7 +529,7 @@ test('a session reopened with its file gets back hidden batches, drafts and stat
       { op: 'ask', batch: parseAsk(ASK, 1, 'ru')! },
       { op: 'ask', batch: { ...parseAsk(ASK, 2, 'ru')!, title: 'Второй' } },
       { op: 'draft', id: '1.2', text: 'черн' },
-      { op: 'hide', batchId: '1' },
+      { op: 'hide', id: '1' },
       { op: 'draft', id: '2.1', text: 'В нашей БД' },
       { op: 'sent' },
       { op: 'reply', replies: [{ id: '2.1', text: 'Принял', isResolved: true, options: [] }] },
@@ -535,8 +540,8 @@ test('a session reopened with its file gets back hidden batches, drafts and stat
   await $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true })
 
   expect(reads).toBe(0)
-  expect(page.pushed.at(-1)?.batches.map(batch => batch.id)).toEqual(['2'])
-  expect(page.pushed.at(-1)?.batches[0]?.questions.map(question => question.status)).toEqual(['resolved', 'open'])
+  expect(page.pushed.at(-1)?.hidden).toEqual(['1'])
+  expect(page.pushed.at(-1)?.batches[1]?.questions.map(question => question.status)).toEqual(['resolved', 'open'])
 
   const next = await $.tool.call(ASK)
   expect(String(next.result)).toMatch(/ids 3\.1, 3\.2\)\..* ‹q:aaaaaaaa#10›$/)
@@ -657,7 +662,9 @@ test('a press on the page comes to the changes it names', async () => {
   expect(outcomeOf({ type: 'draft', id: '1.2', text: 'да' }, [batch])).toEqual({ changes: [{ op: 'draft', id: '1.2', text: 'да' }], send: null })
   expect(outcomeOf({ type: 'send', drafts: { '1.1': 'В нашей БД', '1.2': '', '9.9': 'x' } }, [batch])).toEqual({ changes: [{ op: 'draft', id: '1.1', text: 'В нашей БД' }], send: {} })
   expect(outcomeOf({ type: 'send', only: '1', drafts: {} }, [batch])).toEqual({ changes: [], send: { only: '1' } })
-  expect(outcomeOf({ type: 'hide', batchId: '1' }, [batch])).toEqual({ changes: [{ op: 'hide', batchId: '1' }], send: null })
+  expect(outcomeOf({ type: 'hide', batchId: '1' }, [batch])).toEqual({ changes: [{ op: 'hide', id: '1' }], send: null })
+  expect(outcomeOf({ type: 'hide', id: '1.2' }, [batch])).toEqual({ changes: [{ op: 'hide', id: '1.2' }], send: null })
+  expect(outcomeOf({ type: 'unhide', id: '1.2' }, [batch])).toEqual({ changes: [{ op: 'unhide', id: '1.2' }], send: null })
   expect(outcomeOf({ type: 'draft', id: '1.1', text: 'поздно' }, sent).changes).toEqual([])
 })
 
@@ -682,12 +689,12 @@ test('the browser page carries its language and no markup from its texts', async
   expect(webPage('en')).not.toMatch(/href="\/"/)
 })
 
-type Shown = { id: string; draft: string; status: string; options: string[]; thread: Array<{ from: string; text: string }> }
-type HubCalls = { pages: number; pushed: Array<{ batches: Array<{ id: string; questions: Shown[] }> }>; queue: unknown[][] }
+type Shown = { id: string; draft: string; status: string; options: string[]; busy: string | null; thread: Array<{ from: string; text: string }> }
+type HubCalls = { pages: number; pushed: Array<{ batches: Array<{ id: string; questions: Shown[] }>; hidden: string[] }>; badges: number[]; queue: unknown[][] }
 
 /** The `webhub` mod's noun, held in memory: `queue` is what the page's presses hand to each pull. */
 const hub = (on: Parameters<Parameters<typeof test>[1]>[1]): HubCalls => {
-  const held: HubCalls = { pages: 0, pushed: [], queue: [] }
+  const held: HubCalls = { pages: 0, pushed: [], badges: [], queue: [] }
   on('engine.create', async (_, e, next) => ({
     ...(await next(e)),
     webhub: {
@@ -696,8 +703,9 @@ const hub = (on: Parameters<Parameters<typeof test>[1]>[1]): HubCalls => {
 
         return { isUp: true, url: 'http://localhost:7777/p/questions/s' }
       },
-      push: async ({ state }: { state: unknown }) => {
+      push: async ({ state, badge }: { state: unknown; badge?: number }) => {
         held.pushed.push(state as HubCalls['pushed'][number])
+        held.badges.push(badge ?? -1)
 
         return { isUp: true }
       },
@@ -730,6 +738,215 @@ const live = async ($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters
       await clock.advance(1000)
     },
     questions: () => (held.pushed.at(-1)?.batches ?? []).flatMap(batch => batch.questions),
-    batchIds: () => (held.pushed.at(-1)?.batches ?? []).map(batch => batch.id),
+    batchIds: () => (held.pushed.at(-1)?.batches ?? []).map(batch => batch.id).filter(id => !(held.pushed.at(-1)?.hidden ?? []).includes(id)),
   }
 }
+
+const FORK = {
+  tool: 'mcp__questions__ask',
+  title: 'Кеш',
+  questions: [
+    {
+      text: 'Где держать кеш?',
+      variants: [
+        { title: 'Redis', flow: 'Отдельный сервис, все поды читают его', pros: ['общий для подов'], cons: ['ещё один сервис'], size: 'm', places: ['cache.ts'], recommended: true },
+        { title: 'В памяти', flow: 'Map в процессе', size: 'X' },
+        { title: 'redis', flow: 'дубль' },
+        { flow: 'без заголовка' },
+      ],
+      options: ['игнорируется'],
+    },
+  ],
+}
+
+test('variants come with their parts, their titles become the buttons, duplicates and untitled ones are dropped', async () => {
+  const question = parseAsk(FORK, 1)!.questions[0]!
+
+  expect(question.options).toEqual(['Redis', 'В памяти'])
+  expect(question.variants[0]).toEqual({ title: 'Redis', flow: 'Отдельный сервис, все поды читают его', pros: ['общий для подов'], cons: ['ещё один сервис'], size: 'M', places: ['cache.ts'], isRecommended: true })
+  expect(question.variants[1]?.size).toBe('')
+  expect(question.finding).toBe(null)
+})
+
+test('Claude adds variants to a question without repeats, and notes under it keep its status and answer', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+  await $.tool.call(FORK)
+  await page.press({ type: 'draft', id: '1.1', text: 'Ещё варианты: не хочу новый сервис' })
+
+  const added = await $.tool.call({ tool: 'mcp__questions__variants', id: '1.1', variants: [{ title: 'В памяти', flow: 'x' }, { title: 'SQLite', flow: 'Файл рядом с сервисом' }] })
+  expect(bare(added.result)).toBe('1 variants added to 1.1 on the page. End your turn now and wait for the user\'s answer.')
+  expect(page.questions()[0]?.options).toEqual(['Redis', 'В памяти', 'SQLite'])
+  expect((await $.tool.call({ tool: 'mcp__questions__variants', id: '1.1', variants: [{ title: 'SQLite', flow: 'x' }] })).deny).toMatch(/No new variants/)
+  expect((await $.tool.call({ tool: 'mcp__questions__variants', id: '9.9', variants: [{ title: 'A', flow: 'x' }] })).deny).toMatch(/No question with id 9\.9/)
+
+  await $.tool.call({ tool: 'mcp__questions__note', id: '1.1', text: 'Шаг 1: запрос идёт в Redis…' })
+  const question = page.questions()[0]!
+  expect([question.status, question.draft]).toEqual(['open', 'Ещё варианты: не хочу новый сервис'])
+  expect(question.thread).toEqual([{ from: 'claude', text: 'Шаг 1: запрос идёт в Redis…' }])
+})
+
+test('a follow-up on a variants question brings its own buttons, the variants stay as cards', async () => {
+  const sent = markSent(setDraft([parseAsk(FORK, 1)!], '1.1', 'Свой: файл'))
+  const { batches } = applyReplies(sent, [{ id: '1.1', text: 'Добавил как вариант, подтвердите', isResolved: false, options: ['Подтверждаю'] }])
+
+  expect(batches[0]?.questions[0]?.options).toEqual(['Подтверждаю'])
+  expect(batches[0]?.questions[0]?.variants.map(variant => variant.title)).toEqual(['Redis', 'В памяти'])
+  expect(applyReplies(sent, [{ id: '1.1', text: 'ok', isResolved: false, options: [] }]).batches[0]?.questions[0]?.options).toEqual(['Redis', 'В памяти'])
+})
+
+test('hidden questions and batches stay held, come back on demand, and do not count as waiting', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+  await $.tool.call(ASK)
+  await $.tool.call({ ...ASK, title: 'Второй' })
+  expect(page.held.badges.at(-1)).toBe(4)
+
+  await page.press({ type: 'hide', id: '1.1' }, { type: 'hide', id: '2' })
+  expect(page.held.pushed.at(-1)?.hidden).toEqual(['1.1', '2'])
+  expect(page.held.badges.at(-1)).toBe(1)
+
+  await page.press({ type: 'unhide', id: '2' })
+  expect(page.held.badges.at(-1)).toBe(3)
+  expect(page.questions().length).toBe(4)
+})
+
+test('a state left by an earlier version gets the newer fields', async () => {
+  const old = { id: '1.1', n: 1, text: 'q', options: ['a'], draft: '', thread: [], status: 'open' } as unknown as Question
+  const state = replay([{ op: 'snapshot', state: { batches: [{ id: '1', title: 't', questions: [old] }], lastBatchNo: 1, collapsed: [] } as unknown as PaneState }])
+
+  expect(state.hidden).toEqual([])
+  expect(state.batches[0]).toMatchObject({ kind: 'questions' })
+  expect(state.batches[0]?.questions[0]).toMatchObject({ variants: [], finding: null, options: ['a'] })
+  expect(replay([{ op: 'launch' } as unknown as Change]).batches).toEqual([])
+})
+
+test('variants and notes are told from the transcript too', async () => {
+  const messages: TranscriptMessage[] = [
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__questions__ask', input: FORK, text: 'shown (ids 1.1).' }] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__questions__variants', input: { id: '1.1', variants: [{ title: 'SQLite', flow: 'x' }] } }] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__questions__note', input: { id: '1.1', text: 'подробно' } }] },
+  ]
+  const question = rebuild(messages).batches[0]?.questions[0]
+
+  expect(question?.options).toEqual(['Redis', 'В памяти', 'SQLite'])
+  expect(question?.thread).toEqual([{ from: 'claude', text: 'подробно' }])
+})
+
+const REVIEW = {
+  tool: 'mcp__questions__report_findings',
+  title: 'Ревью цен',
+  findings: [
+    {
+      title: 'Цена не обновляется',
+      severity: 'high',
+      plain: 'Гость видит старую цену',
+      where: 'src/Price.php:42',
+      steps: [{ text: 'Отель {{4471}} шлёт {{120 €}}' }, { text: 'Кеш отдаёт {{95 €}}', tone: 'bad' }],
+      noticedBy: [{ who: 'Гость', how: 'видит 95 €' }],
+    },
+    { title: 'Нет retry', severity: 'low', plain: 'Падает раз в день', where: 'src/Sync.php:7', steps: [{ text: 'a {{1}}' }, { text: 'b {{2}}', tone: 'bad' }] },
+  ],
+}
+
+type Card = Shown & { finding: { mark: string | null; report: unknown; versions: unknown[] } | null; variants: Array<{ title: string }> }
+
+const cards = (page: Page): Card[] => page.questions() as Card[]
+
+const START = ['Предложи решения', 'Чини на своё усмотрение', 'Объясни проще', 'Другой пример', 'Не проблема', 'Отложить']
+
+test('findings come as a review of question cards, numbered on, with the starting buttons; a broken report is refused whole', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+
+  expect((await $.tool.call({ tool: 'mcp__questions__report_findings', findings: [{ title: 'x', plain: 'y' }] })).deny).toMatch(/severity must be/)
+
+  const shown = await $.tool.call(REVIEW)
+  expect(bare(shown.result)).toMatch(/^2 findings are shown on the Findings tab .*\(ids R1, R2\)/)
+  expect(page.held.pushed.at(-1)?.batches.map(batch => [batch.id, (batch as unknown as { kind: string }).kind])).toEqual([['r1', 'findings']])
+  expect(cards(page).map(card => [card.id, card.text, card.options])).toEqual([['R1', 'Цена не обновляется', START], ['R2', 'Нет retry', START]])
+  expect(page.held.badges.at(-1)).toBe(2)
+
+  await $.tool.call({ tool: 'mcp__questions__report_findings', findings: [{ id: 'R1', plain: 'Касса помнит старую цену' }] })
+  expect(cards(page)[0]?.finding?.versions.length).toBe(2)
+
+  await $.tool.call({ ...REVIEW, title: 'Второе' })
+  expect(cards(page).map(card => card.id)).toEqual(['R1', 'R2', 'R3', 'R4'])
+})
+
+test('answers on findings go from their own tab in the answers format, and Claude replies to them as to questions', RU, async ($, on) => {
+  const submitted: string[] = []
+  engine(on, submitted)
+  const page = await live($, on)
+  await $.tool.call(ASK)
+  await $.tool.call(REVIEW)
+
+  await page.press({ type: 'draft', id: '1.1', text: 'В нашей БД' }, { type: 'draft', id: 'R1', text: 'Предложи решения' }, { type: 'send', kind: 'findings', drafts: {} })
+  expect(bare(submitted.at(-1))).toBe(
+    'Ответы со вкладки находок «Ревью цен»:\n\n**[R1] Q1. Цена не обновляется**\n→ Предложи решения\n\n_Claude: ответь через mcp__questions__reply на каждый из R1 — resolved: true, только если ответ окончательный; false — если пункт оставлен открытым или ты переспрашиваешь._',
+  )
+  expect(page.questions().find(question => question.id === '1.1')).toMatchObject({ status: 'open', draft: 'В нашей БД' })
+
+  await $.tool.call({ tool: 'mcp__questions__variants', id: 'R1', variants: [{ title: 'Сбрасывать кеш', flow: 'При вебхуке удаляем запись', recommended: true }] })
+  await $.tool.call({ tool: 'mcp__questions__reply', replies: [{ id: 'R1', text: 'Вот варианты', resolved: false }] })
+  expect(cards(page).find(card => card.id === 'R1')).toMatchObject({ status: 'open', options: ['Сбрасывать кеш'], variants: [{ title: 'Сбрасывать кеш' }] })
+})
+
+test('a fix report marks the finding fixed and asks back whether it is accepted', RU, async ($, on) => {
+  const submitted: string[] = []
+  engine(on, submitted)
+  const page = await live($, on)
+  await $.tool.call(REVIEW)
+  await page.press({ type: 'draft', id: 'R1', text: 'Чини на своё усмотрение' }, { type: 'send', kind: 'findings', drafts: {} })
+
+  expect((await $.tool.call({ tool: 'mcp__questions__fixed', id: 'R1', files: ['src/Price.php'] })).deny).toMatch(/check is empty/)
+  expect((await $.tool.call({ tool: 'mcp__questions__fixed', id: 'R9', check: 'x' })).deny).toMatch(/No finding with id "R9"/)
+  await $.tool.call({ tool: 'mcp__questions__fixed', id: 'R1', files: ['src/Price.php'], gaps: ['нет теста'], check: 'phpunit: 5/5' })
+  expect(cards(page)[0]).toMatchObject({
+    status: 'open',
+    options: ['Принято', 'Переделать: '],
+    finding: { mark: 'fixed', report: { files: ['src/Price.php'], deviations: [], gaps: ['нет теста'], check: 'phpunit: 5/5' } },
+  })
+})
+
+test('"Not a problem" marks the finding once sent, Claude\'s tools then refuse it, and reopening brings it back', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+  await $.tool.call(REVIEW)
+
+  await page.press({ type: 'draft', id: 'R2', text: 'Не проблема' }, { type: 'send', kind: 'findings', drafts: {} })
+  expect(cards(page)[1]?.finding?.mark).toBe('dismissed')
+  expect((await $.tool.call({ tool: 'mcp__questions__variants', id: 'R2', variants: [{ title: 'A', flow: 'x' }] })).deny).toMatch(/closed by the user as "not a problem"/)
+
+  await $.tool.call({ tool: 'mcp__questions__reply', replies: [{ id: 'R2', text: 'Понял, не трогаю' }] })
+  await page.press({ type: 'reopen', id: 'R2' })
+  expect(cards(page)[1]).toMatchObject({ status: 'open', finding: { mark: null } })
+})
+
+test('findings, their answers and the fix report are told from the transcript too', async () => {
+  const messages: TranscriptMessage[] = [
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__questions__report_findings', input: REVIEW }] },
+    { role: 'user', text: 'Ответы со вкладки находок «Ревью цен»:\n\n**[R1] Q1. Цена не обновляется**\n→ Не проблема', toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__questions__fixed', input: { id: 'R2', files: ['a'], check: 'ok' } }] },
+  ]
+  const told = rebuild(messages, 'ru')
+  const [first, second] = told.batches[0]!.questions
+
+  expect(told.lastFindingNo).toBe(2)
+  expect([first?.status, first?.finding?.mark]).toEqual(['sent', 'dismissed'])
+  expect([second?.finding?.mark, second?.options]).toEqual(['fixed', ['Принято', 'Переделать: ']])
+})
+
+test('a finding answered back without new buttons keeps the ones it had, and one left bare gets its starting ones', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+  await $.tool.call(REVIEW)
+  await page.press({ type: 'draft', id: 'R1', text: 'Другой пример' }, { type: 'send', kind: 'findings', drafts: {} })
+
+  await $.tool.call({ tool: 'mcp__questions__reply', replies: [{ id: 'R1', text: 'Добавил другой пример', resolved: false }] })
+  expect(cards(page)[0]).toMatchObject({ status: 'open', options: START })
+
+  const bare = { ...parseReport(REVIEW, 0, [], 'ru'), } as { batch: { questions: Question[] } }
+  const left = { ...bare.batch.questions[0]!, options: [] }
+  expect(replay([{ op: 'snapshot', state: { batches: [{ id: 'r1', title: 't', kind: 'findings', questions: [left] }] } as unknown as PaneState }]).batches[0]?.questions[0]?.options).toEqual(START)
+})
