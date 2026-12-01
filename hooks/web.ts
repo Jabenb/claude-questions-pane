@@ -1013,7 +1013,8 @@ const STYLE = `
   .fopt { text-align: left; border: 1.5px solid var(--border); background: transparent; border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; gap: 10px; transition: background .15s, border-color .15s, transform .1s; }
   .fopt:hover { border-color: var(--border2); background: var(--surface2); } .fopt:active { transform: translateY(1px); }
   .fopt-icon { width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center; background: var(--surface2); color: var(--muted); }
-  .fopt-text { display: flex; flex-direction: column; min-width: 0; } .fopt-text b { font-size: 14px; font-weight: 650; } .fopt-text small { font-size: 12px; color: var(--muted); }
+  .fopt-text { display: flex; flex-direction: column; min-width: 0; } .fopt-text b { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+  .fopt { min-width: 0; } .fopt-text small { font-size: 12px; color: var(--muted); }
   .fopt.tone-go .fopt-icon { background: var(--claude-soft); color: var(--claude); }
   .fopt.tone-calm .fopt-icon { background: var(--sugg-soft); color: var(--sugg); }
   .fopt.tone-ok .fopt-icon { background: var(--ok-soft); color: var(--ok); }
