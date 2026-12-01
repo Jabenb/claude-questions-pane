@@ -65,8 +65,12 @@ export const applyChange = (state: PaneState, change: Change): PaneState => {
       return { ...state, batches: markSent(state.batches, change.only, change.kind) }
     case 'reply':
       return { ...state, batches: applyReplies(state.batches, change.replies).batches }
-    case 'hide':
-      return state.hidden.includes(change.id) ? state : { ...state, hidden: [...state.hidden, change.id] }
+    case 'hide': {
+      /** 0.7 and earlier named the batch `batchId`. */
+      const id = change.id ?? (change as unknown as { batchId?: string }).batchId
+
+      return id === undefined || state.hidden.includes(id) ? state : { ...state, hidden: [...state.hidden, id] }
+    }
     case 'unhide':
       return { ...state, hidden: state.hidden.filter(id => id !== change.id) }
     case 'variants':

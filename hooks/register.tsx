@@ -297,25 +297,38 @@ const parentText = async ($: EngineInterface, dir: string, prefix: string, ownId
  * (a restart or a resume), the state a running session already holds (an update of the mod), the parent's file cut
  * where a fork's history ends, or the chat history itself (sessions from before the files, or a lost file).
  */
+const OLD_DIR = (config: string): string => `${config}/mods-data/questions`
+
 const open = async ($: EngineInterface, language: Language): Promise<void> => {
   const sessionId = await $.session.id()
   /** Not the folder of 0.7 and earlier: those versions do not read this one's changes, so going back to them keeps working. */
   const dir = `${await configDir($)}/mods-data/questions-v2`
   const path = `${dir}/${sessionId}.jsonl`
   const own = await readText($, path)
+  const entries = parseJournal(own)
+  const kept = replay(entries)
 
-  if (own !== '') {
-    const entries = parseJournal(own)
+  if (own !== '' && kept.batches.length > 0) {
     journal = { sessionId, dir, path, text: own, seq: entries.at(-1)?.seq ?? 0, count: entries.length }
-    await writePane($, replay(entries))
+    await writePane($, kept)
 
     return
   }
 
+  /** A file of its own with nothing in it (0.8.0 could leave one) is started over: the sources below may still hold the questions. */
   journal = { sessionId, dir, path, text: '', seq: 0, count: 0 }
+  /** The file 0.7 and earlier kept for this session: read, never written, so going back to them keeps working. */
+  const before = replay(parseJournal(await readText($, `${OLD_DIR(await configDir($))}/${sessionId}.jsonl`)))
+
+  if (before.batches.length > 0) {
+    await dispatch($, { op: 'snapshot', state: { ...before, lastBatchNo: Math.max(before.lastBatchNo, kept.lastBatchNo) } })
+
+    return
+  }
+
   const live = await readPane($)
 
-  if (live.batches.length > 0 || live.lastBatchNo > 0) {
+  if (live.batches.length > 0) {
     await dispatch($, { op: 'snapshot', state: live })
 
     return
@@ -325,7 +338,8 @@ const open = async ($: EngineInterface, language: Language): Promise<void> => {
   const seen = lastMarker(JSON.stringify(messages))
 
   if (seen !== null && !sessionId.startsWith(seen.sessionId)) {
-    const cut = cutForFork(parseJournal(await parentText($, dir, seen.sessionId, sessionId)), seen.seq, await $.clock.now())
+    const parent = (await parentText($, dir, seen.sessionId, sessionId)) || (await parentText($, OLD_DIR(await configDir($)), seen.sessionId, sessionId))
+    const cut = cutForFork(parseJournal(parent), seen.seq, await $.clock.now())
 
     if (cut !== null) {
       await dispatch($, { op: 'snapshot', state: replay(cut), from: seen })

@@ -950,3 +950,26 @@ test('a finding answered back without new buttons keeps the ones it had, and one
   const left = { ...bare.batch.questions[0]!, options: [] }
   expect(replay([{ op: 'snapshot', state: { batches: [{ id: 'r1', title: 't', kind: 'findings', questions: [left] }] } as unknown as PaneState }]).batches[0]?.questions[0]?.options).toEqual(START)
 })
+
+test('a session that 0.7 kept gets its questions back from the old file, even over an empty file of 0.8.0, and the old file is not written', RU, async ($, on) => {
+  engine(on, [])
+  started(on)
+  const OLD = '/home/u/.claude/mods-data/questions'
+  const held = disk(on, OWN, {
+    [`${DIR}/${OWN}.jsonl`]: `${serialize({ op: 'snapshot', state: { batches: [], lastBatchNo: 10, collapsed: [], hidden: [], lastFindingNo: 0 }, seq: 1, ts: 1 })}`,
+    [`${OLD}/${OWN}.jsonl`]: journalOf([{ op: 'ask', batch: parseAsk(ASK, 1, 'ru')! }, { op: 'draft', id: '1.1', text: 'В нашей БД' }, { op: 'hide', batchId: '1' } as unknown as Change]),
+  })
+  const page = hub(on)
+  on('session.messages', () => ({ value: [] }))
+  await $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true })
+
+  expect(page.pushed.at(-1)?.batches.map(batch => batch.id)).toEqual(['1'])
+  expect(page.pushed.at(-1)?.hidden).toEqual(['1'])
+  expect(page.pushed.at(-1)?.batches[0]?.questions[0]?.draft).toBe('В нашей БД')
+  expect(lines(held.files.get(`${DIR}/${OWN}.jsonl`)).map(entry => entry.op)).toEqual(['snapshot'])
+  expect(held.files.get(`${OLD}/${OWN}.jsonl`)).toMatch(/"op":"ask"/)
+
+  const next = await $.tool.call(ASK)
+  expect(String(next.result)).toMatch(/ids 11\.1, 11\.2/)
+})
+
