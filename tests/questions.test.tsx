@@ -973,3 +973,19 @@ test('a session that 0.7 kept gets its questions back from the old file, even ov
   expect(String(next.result)).toMatch(/ids 11\.1, 11\.2/)
 })
 
+
+test('new variants, a new explanation or a note on a card waiting for Claude count as its reply', RU, async ($, on) => {
+  engine(on, [])
+  const page = await live($, on)
+  await $.tool.call(REVIEW)
+  await page.press({ type: 'draft', id: 'R1', text: 'Другой пример' }, { type: 'draft', id: 'R2', text: 'Предложи решения' }, { type: 'send', kind: 'findings', drafts: {} })
+  expect(cards(page).map(card => card.status)).toEqual(['sent', 'sent'])
+
+  await $.tool.call({ tool: 'mcp__questions__report_findings', findings: [{ id: 'R1', plain: 'Другой сценарий', steps: [{ text: 'a {{1}}' }, { text: 'b {{2}}', tone: 'bad' }] }] })
+  await $.tool.call({ tool: 'mcp__questions__variants', id: 'R2', variants: [{ title: 'Retry', flow: 'x', recommended: true }] })
+  expect(cards(page).map(card => [card.status, card.thread.at(-1)?.text])).toEqual([
+    ['open', 'Объяснил заново: версия 2 выше.'],
+    ['open', 'Добавил варианты: «Retry».'],
+  ])
+  expect(cards(page)[0]?.options).toEqual(START)
+})

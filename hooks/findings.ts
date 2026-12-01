@@ -130,7 +130,8 @@ export const parseReport = (input: Record<string, unknown>, lastNo: number, know
     return { errors }
   }
 
-  const title = text(input.title) || TEXTS[language].defaultReviewTitle(lastNo + 1)
+  const first = record(list(input.findings)[0])
+  const title = text(input.title) || TEXTS[findingLanguage(text(first.title), text(first.plain), language)].defaultReviewTitle(lastNo + 1)
 
   return { batch: added.length === 0 ? null : { id: `r${lastNo + 1}`, title, kind: 'findings', questions: added }, versions }
 }

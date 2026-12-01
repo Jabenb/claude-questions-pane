@@ -212,22 +212,36 @@ const changed = (batches: Batch[], id: string, change: (question: Question) => Q
   batches.map(batch => ({ ...batch, questions: batch.questions.map(question => (question.id === id ? change(question) : question)) }))
 
 /** Claude's new variants join the question's own, its buttons with them; the wait for them ends. */
+/** The language a card is written in, for the words the mod puts in its thread. */
+const languageOf = (question: Question): Language => findingLanguage(question.text, question.finding?.versions[0]?.plain ?? '', 'en')
+
+/**
+ * Claude did what an answer asked (new variants, a new explanation, a note) without replying to it: that counts as its
+ * reply, so the card stops waiting; `said` goes in its thread unless Claude's own note does.
+ */
+const answeredBack = (question: Question, said: string): Question =>
+  question.status !== 'sent' ? question : { ...question, status: 'open', thread: said === '' ? question.thread : [...question.thread, { from: 'claude' as const, text: said }] }
+
 export const addVariants = (batches: Batch[], id: string, variants: Variant[]): Batch[] =>
   changed(batches, id, question => {
     const seen = new Set(question.variants.map(variant => variant.title.toLowerCase()))
     const fresh = variants.filter(variant => !seen.has(variant.title.toLowerCase()) && seen.add(variant.title.toLowerCase()))
     const all = [...question.variants, ...fresh]
 
-    return { ...question, variants: all, options: all.map(variant => variant.title) }
+    return answeredBack({ ...question, variants: all, options: all.map(variant => variant.title) }, TEXTS[languageOf(question)].variantsAdded(fresh.map(variant => `«${variant.title}»`).join(', ')))
   })
 
-/** Claude's note under a question (a variant explained, doubts about the person's own one); its status stays. */
+/** Claude's note under a question (a variant explained, doubts about the person's own one); a card waiting for Claude takes it as the reply. */
 export const addNote = (batches: Batch[], id: string, text: string): Batch[] =>
-  changed(batches, id, question => ({ ...question, thread: [...question.thread, { from: 'claude' as const, text }] }))
+  changed(batches, id, question => answeredBack({ ...question, thread: [...question.thread, { from: 'claude' as const, text }] }, ''))
 
-/** A finding explained again: a new version of its explanation. */
+/** A finding explained again: a new version of its explanation; a card waiting for Claude takes it as the reply. */
 export const addVersion = (batches: Batch[], id: string, explanation: Explanation): Batch[] =>
-  changed(batches, id, question => (question.finding === null ? question : { ...question, finding: { ...question.finding, versions: [...question.finding.versions, explanation] } }))
+  changed(batches, id, question =>
+    question.finding === null
+      ? question
+      : answeredBack({ ...question, finding: { ...question.finding, versions: [...question.finding.versions, explanation] } }, TEXTS[languageOf(question)].explainedAgain(question.finding.versions.length + 1)),
+  )
 
 /**
  * Claude changed the code for a finding: its report shows on the card, the finding is marked fixed and asks the person

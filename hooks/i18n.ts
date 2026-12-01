@@ -12,6 +12,9 @@ export type Texts = {
   /** The header of the answers sent from the Findings tab. */
   findingsAnswersHeader: string
   defaultReviewTitle: (n: number) => string
+  /** Put in a card's thread when Claude answered with new variants or a new explanation and no reply of its own. */
+  variantsAdded: (titles: string) => string
+  explainedAgain: (version: number) => string
   optPropose: string
   optFixOwn: string
   optSimpler: string
@@ -35,6 +38,8 @@ export const TEXTS: Record<Language, Texts> = {
     replyFooter: ids => `_Claude: reply with mcp__questions__reply to each of ${ids} — resolved: true only when the answer is final; false when the point is left open or you ask back._`,
     findingsAnswersHeader: 'Answers from the Findings tab «',
     defaultReviewTitle: n => `Review R${n}`,
+    variantsAdded: titles => `Added variants: ${titles}.`,
+    explainedAgain: version => `Explained again: version ${version} above.`,
     optPropose: 'Suggest solutions',
     optFixOwn: 'Fix it your way',
     optSimpler: 'Explain more simply',
@@ -56,6 +61,8 @@ export const TEXTS: Record<Language, Texts> = {
     replyFooter: ids => `_Claude: ответь через mcp__questions__reply на каждый из ${ids} — resolved: true, только если ответ окончательный; false — если пункт оставлен открытым или ты переспрашиваешь._`,
     findingsAnswersHeader: 'Ответы со вкладки находок «',
     defaultReviewTitle: n => `Ревью R${n}`,
+    variantsAdded: titles => `Добавил варианты: ${titles}.`,
+    explainedAgain: version => `Объяснил заново: версия ${version} выше.`,
     optPropose: 'Предложи решения',
     optFixOwn: 'Чини на своё усмотрение',
     optSimpler: 'Объясни проще',
